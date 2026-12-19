@@ -13,8 +13,8 @@ android {
         // and every current Android TV box.
         minSdk = 26
         targetSdk = 34
-        versionCode = 19
-        versionName = "1.11.6"
+        versionCode = 20
+        versionName = "1.12.0"
     }
 
     // The permanent key, handed to CI builds from repository secrets. Android

@@ -24,7 +24,7 @@ const { URL } = require('url');
 // Bump together with CLIENT_VERSION in public/app.js whenever routes change.
 // The page is served fresh from disk on every request, so a long-running process
 // can end up older than the page it is serving; the app compares these and says so.
-const VERSION = '1.11.6';
+const VERSION = '1.12.0';
 
 const PORT = Number(process.env.PORT) || 8787;
 const BIND = process.env.BIND || '127.0.0.1';
@@ -246,6 +246,156 @@ async function handleStream(req, res, url) {
   res.writeHead(up.statusCode || 200, passthrough);
   up.pipe(res);
   req.on('close', () => up.destroy());
+}
+
+
+/* ── sound rescue: re-encode Dolby / DTS audio to AAC ─────────
+ * Browsers decode AAC, MP3, Opus and FLAC but never AC-3, E-AC-3 or DTS, so a
+ * film carrying Dolby plays with a picture and silence. ffmpeg fixes it in one
+ * pass: the video is copied through untouched and only the audio is re-encoded,
+ * which costs a fraction of a core rather than a real transcode.
+ *
+ * The output is a fragmented MP4 on a pipe, so it has no length and no byte
+ * ranges. Seeking therefore means running ffmpeg again from the new point -
+ * that is what ?t= is for, and why the player draws its own position bar while
+ * this is switched on.
+ */
+
+let ffmpegFound;
+
+/** Where ffmpeg might be. winget installs it to a folder a long-running server may not have on PATH. */
+function ffmpegCandidates() {
+  const list = [];
+  if (process.env.FFMPEG) list.push(process.env.FFMPEG);
+  list.push('ffmpeg');
+  if (process.env.LOCALAPPDATA) {
+    const winget = path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet');
+    list.push(path.join(winget, 'Links', 'ffmpeg.exe'));
+    // winget unpacks the build into a versioned folder and only adds its alias
+    // to a PATH the running server may predate, so look in the package itself.
+    try {
+      const packages = path.join(winget, 'Packages');
+      for (const dir of fs.readdirSync(packages)) {
+        if (!/^Gyan\.FFmpeg/i.test(dir)) continue;
+        for (const build of fs.readdirSync(path.join(packages, dir))) {
+          list.push(path.join(packages, dir, build, 'bin', 'ffmpeg.exe'));
+        }
+      }
+    } catch {
+      /* nothing installed that way */
+    }
+  }
+  list.push('C:\\ffmpeg\\bin\\ffmpeg.exe', '/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg');
+  return list;
+}
+
+function ffmpegExe() {
+  if (ffmpegFound !== undefined) return ffmpegFound;
+  ffmpegFound = null;
+  for (const exe of ffmpegCandidates()) {
+    try {
+      const r = require('child_process').spawnSync(exe, ['-version'], { windowsHide: true, timeout: 5000 });
+      if (r.status === 0) {
+        ffmpegFound = exe;
+        break;
+      }
+    } catch {
+      /* next candidate */
+    }
+  }
+  logLine(ffmpegFound ? `SOUND FIX available (${ffmpegFound})` : 'SOUND FIX unavailable: ffmpeg not found');
+  return ffmpegFound;
+}
+
+function handleTranscode(req, res, url) {
+  const exe = ffmpegExe();
+  if (!exe) {
+    return sendJson(res, 503, {
+      error: 'ffmpeg is not installed',
+      detail: 'Install it with:  winget install Gyan.FFmpeg   then restart the player.',
+    });
+  }
+
+  // Only ever hand ffmpeg a real http(s) address. Parsing first also stops a
+  // value that starts with "-" being read as another command-line option.
+  let parsed;
+  try {
+    parsed = new URL(String(url.searchParams.get('url') || ''));
+  } catch {
+    return sendJson(res, 400, { error: 'Missing or bad url parameter' });
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return sendJson(res, 400, { error: 'Only http and https sources are allowed' });
+  }
+
+  const at = Math.min(Math.max(Number(url.searchParams.get('t')) || 0, 0), 86400);
+
+  const args = [
+    '-hide_banner', '-loglevel', 'error', '-nostdin',
+    '-protocol_whitelist', 'http,https,tcp,tls,crypto',
+    '-user_agent', UA,
+  ];
+  if (at > 0) args.push('-ss', String(at));       // before -i: seek by jumping, not by decoding
+  args.push(
+    '-i', parsed.toString(),
+    '-map', '0:v:0?', '-map', '0:a:0?',
+    '-c:v', 'copy',                                // the picture is never re-encoded
+    '-c:a', 'aac', '-b:a', '192k', '-ac', '2',
+    '-f', 'mp4',
+    '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+    'pipe:1'
+  );
+
+  logLine(`SOUND FIX  t=${at}  ${redact(parsed.toString())}`);
+
+  let ff;
+  try {
+    ff = spawn(exe, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (err) {
+    return sendJson(res, 500, { error: 'Could not start ffmpeg', detail: String(err.message || err) });
+  }
+
+  let sent = 0;
+  let problem = '';
+  ff.stderr.on('data', (c) => {
+    problem = (problem + c.toString()).slice(-600);
+  });
+
+  ff.stdout.once('data', () => {
+    res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store' });
+  });
+  ff.stdout.on('data', (c) => {
+    sent += c.length;
+  });
+  // end: false, so a run that produces nothing leaves the response open for the
+  // close handler to explain itself. Piping normally would end it with a bare
+  // 200 and no body, which looks like a corrupt file rather than a failure.
+  ff.stdout.pipe(res, { end: false });
+
+  ff.on('error', (err) => {
+    if (!res.headersSent) sendJson(res, 500, { error: String(err.message || err) });
+    else res.end();
+  });
+
+  ff.on('close', (code) => {
+    if (sent === 0 && !res.headersSent) {
+      // Nothing came out at all - usually a video codec that cannot be copied
+      // into MP4, or the panel refusing the request.
+      logLine(`SOUND FIX FAIL  exit ${code}  ${redact(problem.trim())}`);
+      return sendJson(res, 502, {
+        error: 'ffmpeg could not rescue this file',
+        detail: problem.trim().slice(0, 300) || `ffmpeg exited with code ${code}`,
+      });
+    }
+    res.end();
+  });
+
+  // Leaving the page, seeking, or switching titles must not leave ffmpeg running.
+  const stop = () => {
+    if (!ff.killed) ff.kill('SIGKILL');
+  };
+  req.on('close', stop);
+  res.on('close', stop);
 }
 
 /**
@@ -744,9 +894,11 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/api') return void handleApi(req, res, url);
   if (url.pathname === '/stream') return void handleStream(req, res, url);
   if (url.pathname === '/probe') return void handleProbe(req, res, url);
+  if (url.pathname === '/transcode') return void handleTranscode(req, res, url);
   if (url.pathname === '/apk') return serveApk(req, res);
   if (url.pathname === '/log') return sendJson(res, 200, { lines: recentLog });
-  if (url.pathname === '/health') return sendJson(res, 200, { ok: true, version: VERSION });
+  if (url.pathname === '/health')
+    return sendJson(res, 200, { ok: true, version: VERSION, soundFix: !!ffmpegExe() });
   if (url.pathname === '/update/status') return void handleUpdateStatus(res, url);
   if (url.pathname === '/update/apply') return void handleUpdateApply(req, res);
   return serveStatic(req, res, url);

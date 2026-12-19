@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dolby Audio Check</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #16181d; --muted: #5b6270; --line: #d9dde5;
+    --card: #f6f7f9; --yes: #1668d6; --no: #c25608;
+  }
+  :root:not([data-theme="light"]) { }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #14161a; --fg: #eceef2; --muted: #9aa2b1; --line: #2c313a;
+      --card: #1c1f25; --yes: #5fa8ff; --no: #ff9d4d;
+    }
+  }
+  body { background: var(--bg); color: var(--fg); margin: 0; padding: 32px 16px;
+         font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 620px; margin: 0 auto; }
+  h1 { font-size: 23px; margin: 0 0 6px; }
+  p.lede { color: var(--muted); margin: 0 0 22px; }
+  .browser { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+             padding: 12px 14px; margin-bottom: 20px; font-size: 14px; color: var(--muted); }
+  .browser b { color: var(--fg); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 11px 8px; border-bottom: 1px solid var(--line); }
+  th { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  td.ans { font-weight: 700; white-space: nowrap; }
+  .yes { color: var(--yes); }
+  .no  { color: var(--no); }
+  .verdict { margin-top: 24px; padding: 16px; border-radius: 10px;
+             border: 1px solid var(--line); background: var(--card); }
+  .verdict b { display: block; margin-bottom: 4px; }
+  footer { margin-top: 26px; color: var(--muted); font-size: 13px; }
+</style>
+<main>
+  <h1>Can this browser play Dolby sound?</h1>
+  <p class="lede">Open this same file in Chrome and in Microsoft Edge and compare. If a browser says
+     <span class="yes">YES</span> to Dolby Digital, the silent on-demand titles will have sound in it.</p>
+  <div class="browser" id="browser">…</div>
+  <table>
+    <thead><tr><th>Audio format</th><th>Plays here?</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <div class="verdict" id="verdict"></div>
+  <footer>Nothing is sent anywhere — this page only asks the browser what it can decode.</footer>
+</main>
+<script>
+  var TESTS = [
+    ['Dolby Digital (AC-3)',        'audio/mp4; codecs="ac-3"'],
+    ['Dolby Digital Plus (E-AC-3)', 'audio/mp4; codecs="ec-3"'],
+    ['DTS',                         'audio/mp4; codecs="dtsc"'],
+    ['AAC (the one that works)',    'audio/mp4; codecs="mp4a.40.2"']
+  ];
+  var v = document.createElement('video'), rows = document.getElementById('rows'), dolby = false;
+  TESTS.forEach(function (t, i) {
+    var ok = (v.canPlayType(t[1]) || '') !== '' ||
+             (window.MediaSource && MediaSource.isTypeSupported(t[1]));
+    if (ok && i < 2) dolby = true;
+    var tr = document.createElement('tr');
+    tr.innerHTML = '<td>' + t[0] + '</td><td class="ans ' + (ok ? 'yes">\u2713 YES' : 'no">\u2717 NO') + '</td>';
+    rows.appendChild(tr);
+  });
+  var ua = navigator.userAgent, name = 'this browser';
+  if (/Edg\//.test(ua)) name = 'Microsoft Edge';
+  else if (/OPR\//.test(ua)) name = 'Opera';
+  else if (/Firefox\//.test(ua)) name = 'Firefox';
+  else if (/Chrome\//.test(ua)) name = 'Google Chrome';
+  document.getElementById('browser').innerHTML = 'You are running: <b>' + name + '</b>';
+  document.getElementById('verdict').innerHTML = dolby
+    ? '<b class="yes">Use this browser for the player.</b>Those silent films and episodes will have sound here. Open the player in ' + name + ' and try the same title again.'
+    : '<b class="no">' + name + ' cannot decode Dolby.</b>Silent titles will stay silent here, no matter what the player does. Try opening this file in Microsoft Edge.';
+</script>

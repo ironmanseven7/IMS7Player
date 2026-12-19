@@ -3,7 +3,7 @@
 const $ = (sel) => document.querySelector(sel);
 // Bump together with VERSION in server.js. The page comes off disk on every request,
 // so a server process left running from an older build serves this newer page.
-const CLIENT_VERSION = '1.11.6';
+const CLIENT_VERSION = '1.12.0';
 const STALE_SERVER =
   'The server.js process running in your terminal is older than this page. ' +
   'Close the "Start Player" window and run it again.';
@@ -23,6 +23,13 @@ const ZOOM_KEY = 'xtream.videoZoom';
  * Declared up here, not beside the functions that use them: boot() paints the
  * button's label, and a const read before its line has run throws.
  */
+/**
+ * Sound rescue state. Up here for the same reason as the modes above: boot()
+ * asks the server whether ffmpeg is there, and a const read before its own
+ * line has run throws and takes the whole page down with it.
+ */
+const soundFix = { available: false, on: false, offset: 0, duration: 0, dragging: false };
+
 const VIDEO_MODES = ['fit', 'fill', 'stretch'];
 
 const MODE_TOAST = {
@@ -926,6 +933,7 @@ function play(kind, id, ext, meta = {}) {
   const url = directUrl(kind, id, ext);
   const src = proxied(url);
 
+  resetSoundFix();
   state.now = { kind, id, ext, url, meta, startedAt: Date.now() };
   state.stalls = 0;
   state.started = false;
@@ -1078,6 +1086,8 @@ async function checkServerVersion() {
   watchForSlowStart();
   watchTiles();
   watchForSilentAudio();
+  watchSoundFixPosition();
+  checkSoundFix();
   syncWideButton();
   let saved = null;
   try {
@@ -1665,6 +1675,147 @@ $('#diag').addEventListener('click', showDiagnostics);
  * rather than leave someone staring at a silent film.
  */
 
+/* ── sound rescue (the player's half) ─────────────────────────
+ * The server re-encodes the audio and sends back a fragmented MP4. That stream
+ * has no length and no byte ranges, so the browser's own scrubber only knows
+ * about what has arrived since it started. We therefore keep the real position
+ * ourselves - where this ffmpeg run began, plus however far it has played - and
+ * draw a position bar that seeks by starting the stream again further in.
+ */
+
+
+async function checkSoundFix() {
+  try {
+    const d = await (await fetch('/health')).json();
+    soundFix.available = !!d.soundFix;
+  } catch {
+    soundFix.available = false;
+  }
+}
+
+/** Where we actually are in the film, in seconds. */
+function soundFixPosition() {
+  return soundFix.offset + ($('#video').currentTime || 0);
+}
+
+function clockTime(secs) {
+  if (!Number.isFinite(secs) || secs < 0) return '--:--';
+  const s = Math.floor(secs % 60);
+  const m = Math.floor((secs / 60) % 60);
+  const h = Math.floor(secs / 3600);
+  const mm = h ? String(m).padStart(2, '0') : String(m);
+  return (h ? h + ':' : '') + mm + ':' + String(s).padStart(2, '0');
+}
+
+function startSoundFix(at) {
+  const n = state.now;
+  if (!n || n.kind === 'live') return;
+  const video = $('#video');
+
+  // Learn the film's real length from the untouched stream, before we leave it.
+  if (!soundFix.on && Number.isFinite(video.duration) && video.duration > 0) {
+    soundFix.duration = video.duration;
+  }
+  soundFix.on = true;
+  soundFix.offset = Math.max(0, Math.floor(at || 0));
+
+  video.src = `${location.origin}/transcode?url=${encodeURIComponent(n.url)}&t=${soundFix.offset}`;
+  video.play().catch(() => {});
+  renderAudioNote();
+
+  video.addEventListener(
+    'error',
+    () => {
+      if (!soundFix.on) return;
+      soundFix.on = false;
+      renderAudioNote();
+      toast('That file could not be rescued - its picture cannot be copied into MP4. VLC will still play it.', 6000);
+    },
+    { once: true }
+  );
+}
+
+function stopSoundFix() {
+  const resumeAt = soundFixPosition();
+  const n = state.now;
+  soundFix.on = false;
+  soundFix.offset = 0;
+  if (n) {
+    const video = $('#video');
+    video.src = proxied(n.url);
+    video.currentTime = resumeAt;
+    video.play().catch(() => {});
+  }
+  renderAudioNote();
+}
+
+function resetSoundFix() {
+  soundFix.on = false;
+  soundFix.offset = 0;
+  soundFix.duration = 0;
+}
+
+function renderAudioNote() {
+  const note = $('#audio-note');
+  if (soundFix.on) {
+    const known = soundFix.duration > 0;
+    note.innerHTML =
+      '<b>Sound rescued.</b> The audio is being re-encoded as it plays, so the picture is untouched. ' +
+      'Use the bar below to move around - the player\'s own scrubber only knows about this piece of the film. ' +
+      'A jump lands on the nearest keyframe, so it can start a few seconds early.' +
+      '<div class="fix-bar">' +
+      `<span id="fix-now">${clockTime(soundFixPosition())}</span>` +
+      (known
+        ? `<input type="range" id="fix-seek" min="0" max="${Math.floor(soundFix.duration)}" ` +
+          `value="${Math.floor(soundFixPosition())}" aria-label="Position in the film">`
+        : '<span class="fix-note">Length unknown, so there is no position bar for this one.</span>') +
+      `<span id="fix-end">${known ? clockTime(soundFix.duration) : ''}</span>` +
+      '<button id="fix-off" class="ghost">Turn off</button>' +
+      '</div>';
+    const seek = $('#fix-seek');
+    if (seek) {
+      seek.addEventListener('pointerdown', () => (soundFix.dragging = true));
+      seek.addEventListener('change', () => {
+        soundFix.dragging = false;
+        startSoundFix(Number(seek.value));
+      });
+    }
+    $('#fix-off').addEventListener('click', stopSoundFix);
+    return;
+  }
+
+  note.innerHTML =
+    '<b>No sound from this one.</b> Its audio is in a format browsers cannot decode - usually Dolby Digital ' +
+    'or DTS - while the picture is unaffected. ' +
+    (soundFix.available
+      ? 'Press the button to re-encode the sound as it plays, or try another copy of the same title, ' +
+        'which often carries ordinary AAC audio.' +
+        '<div class="fix-bar"><button id="fix-on" class="ghost fix-go">Fix the sound</button>' +
+        '<span class="fix-note">Seeking restarts the stream, so it is a second slower than usual.</span></div>'
+      : 'Play it in VLC for sound (use "Copy direct URL"), or try another copy of the same title, which ' +
+        'often carries ordinary AAC audio.' +
+        (!!window.AndroidPlatform
+          ? ''
+          : '<div class="fix-bar"><span class="fix-note">The player can re-encode the sound for you, but ' +
+            'ffmpeg is not installed. Run <code>winget install Gyan.FFmpeg</code>, then restart the player.' +
+            '</span></div>'));
+
+  const on = $('#fix-on');
+  if (on) on.addEventListener('click', () => startSoundFix(soundFixPosition() || $('#video').currentTime || 0));
+}
+
+/** Keep our own position readout in step while the rescued stream plays. */
+function watchSoundFixPosition() {
+  setInterval(() => {
+    if (!soundFix.on || soundFix.dragging) return;
+    const now = $('#fix-now');
+    const seek = $('#fix-seek');
+    const at = soundFixPosition();
+    if (now) now.textContent = clockTime(at);
+    if (seek) seek.value = String(Math.floor(at));
+  }, 500);
+}
+
 const SILENT_AFTER_MS = 6000;
 
 function watchForSilentAudio() {
@@ -1675,7 +1826,7 @@ function watchForSilentAudio() {
   setInterval(() => {
     const n = state.now;
     const note = $('#audio-note');
-    if (!n || mv.active) return;
+    if (!n || mv.active || soundFix.on) return;
 
     const nowKey = `${n.kind}:${n.id}`;
     if (nowKey !== key) {
@@ -1693,12 +1844,14 @@ function watchForSilentAudio() {
     const picture = video.webkitVideoDecodedByteCount;
     if (audio !== 0 || !picture) return;
 
-    note.innerHTML =
-      '<b>No sound from this one.</b> Its audio is in a format browsers cannot decode - usually Dolby Digital ' +
-      'or DTS - while the picture is unaffected. Play it in VLC for sound (use "Copy direct URL"), or try ' +
-      'another copy of the same title, which often carries ordinary AAC audio.';
+    renderAudioNote();
     note.hidden = false;
-    toast('No sound: this file uses audio the browser cannot decode. VLC will play it.', 5000);
+    toast(
+      soundFix.available
+        ? 'No sound: this file uses audio the browser cannot decode. Press "Fix the sound".'
+        : 'No sound: this file uses audio the browser cannot decode. VLC will play it.',
+      5000
+    );
   }, 1000);
 }
 
