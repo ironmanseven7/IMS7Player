@@ -866,7 +866,7 @@ body.multiview .video-shell { display: none !important; }
   inset: 0;
   display: flex;
   align-items: flex-end;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   padding: 0;
   background: transparent;
@@ -890,10 +890,59 @@ body.multiview .video-shell { display: none !important; }
 }
 .mv-label img { width: 20px; height: 20px; flex: 0 0 20px; object-fit: contain; }
 .mv-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mv-audio { padding: 2px 6px; opacity: .6; }
+
+/* Sound controls, over the picture. The single player uses the browser's own
+   controls, but in multiview those belong to a hidden video element - and full
+   screen hides the rest of the page - so each tile carries its own. Only the
+   tile with the sound shows a slider, so there is never more than one. */
+.mv-sound {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 6px;
+  padding: 3px 5px;
+  max-width: calc(100% - 12px);
+  /* One pill behind both controls: a slider track alone disappears against a
+     bright picture, which is most of what a tile shows. Fully opaque, not
+     see-through like the name badge - the blue of the slider has to stay blue
+     whatever colour happens to be behind it. */
+  background: #060a0f;
+  border-radius: 8px;
+}
+.mv-audio {
+  flex: 0 0 auto;
+  padding: 0 3px;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  opacity: .6;
+  cursor: pointer;
+}
+.mv-audio:hover { opacity: 1; }
 .mv-audio::after { content: '🔇'; }
-.mv-tile.selected .mv-audio { opacity: 1; }
-.mv-tile.selected .mv-audio::after { content: '🔊'; }
+.mv-tile.sounding .mv-audio { opacity: 1; }
+.mv-tile.sounding .mv-audio::after { content: '🔊'; }
+
+.mv-vol {
+  display: none;
+  width: 86px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.mv-tile.selected .mv-vol { display: block; }
+.mv-grid .mv-audio:focus-visible, .mv-grid .mv-vol:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
 .mv-tile.selected::after {
   content: '';
   position: absolute;
@@ -955,13 +1004,20 @@ body.phone .mv-grid {
   box-shadow: 0 6px 18px rgba(0, 0, 0, .5);
 }
 body.phone .mv-close { opacity: 1; }          /* no hover on a touchscreen */
-body.phone .mv-label, body.phone .mv-audio { margin: 4px; font-size: 11px; }
+body.phone .mv-label { margin: 4px; font-size: 11px; }
+body.phone .mv-sound { margin: 4px; gap: 4px; }
+body.phone .mv-audio { font-size: 11px; padding: 3px 7px; }
+body.phone .mv-vol { width: 64px; }
 body.phone .mv-label img { width: 16px; height: 16px; flex-basis: 16px; }
 body.phone .mv-add-note, body.phone #mv-add-note { display: none; }
 body.phone .now-actions { flex-wrap: wrap; justify-content: flex-end; }
 
 body.tv .mv-close { display: none; }          /* the remote uses "Remove tile" */
-body.tv .mv-label, body.tv .mv-audio { margin: 10px; font-size: 16px; }
+body.tv .mv-label { margin: 10px; font-size: 16px; }
+body.tv .mv-sound { margin: 10px; gap: 10px; }
+body.tv .mv-audio { font-size: 16px; padding: 4px 10px; }
+/* A remote cannot drag a slider; the TV's own volume does this job. */
+body.tv .mv-vol { display: none !important; }
 body.tv .mv-label img { width: 30px; height: 30px; flex-basis: 30px; }
 body.tv .mv-status { font-size: 15px; }
 body.tv .mv-grid .mv-pick:focus, body.tv .mv-grid .mv-pick.focused {

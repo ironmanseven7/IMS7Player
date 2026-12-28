@@ -3,7 +3,7 @@
 const $ = (sel) => document.querySelector(sel);
 // Bump together with VERSION in server.js. The page comes off disk on every request,
 // so a server process left running from an older build serves this newer page.
-const CLIENT_VERSION = '1.12.0';
+const CLIENT_VERSION = '1.13.0';
 const STALE_SERVER =
   'The server.js process running in your terminal is older than this page. ' +
   'Close the "Start Player" window and run it again.';
@@ -12,6 +12,8 @@ const STORE_KEY = 'xtream.creds';
 const FAV_KEY = 'xtream.favs';
 const BUFFER_KEY = 'xtream.buffer';
 const ZOOM_KEY = 'xtream.videoZoom';
+const MV_VOLUME_KEY = 'xtream.mvVolume';
+const MV_MUTED_KEY = 'xtream.mvMuted';
 
 /**
  * Three ways to put a 16:9 picture on a 21:9 screen, because none of them is
@@ -140,6 +142,18 @@ const mv = {
   tiles: [],            // { id, name, logo, fav, el, video, pick, status, engine, gen, ... }
   selected: 0,
   epgFor: null,         // stream id the guide below the grid is showing
+  // Multiview keeps its own loudness. The single player has the browser's own
+  // controls; in multiview those belong to a video element nobody can see, and
+  // full screen hides the rest of the page, so the tiles carry it themselves.
+  volume: (() => {
+    // Nothing saved reads back as null, and Number(null) is 0 - which would
+    // pass a plain 0-to-1 check and leave a new install silent.
+    const saved = readPref(MV_VOLUME_KEY);
+    if (saved === null || saved === '') return 1;
+    const v = Number(saved);
+    return Number.isFinite(v) && v >= 0 && v <= 1 ? v : 1;
+  })(),
+  muted: readPref(MV_MUTED_KEY) === '1',
 };
 
 /* ── plumbing ─────────────────────────────────────────────── */
@@ -1465,8 +1479,8 @@ async function handleVoiceCommand(raw) {
   // transport
   if (/^(pause|stop)$/.test(text)) { activeVideo().pause(); return 'Paused'; }
   if (/^(play|resume|continue)$/.test(text)) { activeVideo().play(); return 'Playing'; }
-  if (/^mute$/.test(text)) { activeVideo().muted = true; return 'Muted'; }
-  if (/^(unmute|sound on)$/.test(text)) { activeVideo().muted = false; return 'Unmuted'; }
+  if (/^mute$/.test(text)) { setMuted(true); return 'Muted'; }
+  if (/^(unmute|sound on)$/.test(text)) { setMuted(false); return 'Unmuted'; }
   if (/full ?screen/.test(text)) {
     setVideoFull(true);
     return 'Fullscreen';
@@ -2125,6 +2139,20 @@ function applyPlayerControls() {
 }
 
 /** The picture the transport controls act on: the tile with sound, in multiview. */
+/**
+ * In multiview the mute belongs to the grid, not to one video element -
+ * otherwise the next tile you pick would quietly undo it.
+ */
+function setMuted(on) {
+  if (mv.active) {
+    mv.muted = on;
+    writePref(MV_MUTED_KEY, on ? '1' : '0');
+    applyTileSound();
+    return;
+  }
+  activeVideo().muted = on;
+}
+
 function activeVideo() {
   return (mv.active && mv.tiles[mv.selected]?.video) || $('#video');
 }
@@ -2261,8 +2289,12 @@ function createTile(ch) {
     <div class="mv-status">Connecting…</div>
     <button class="mv-pick" type="button" aria-label="${esc(ch.name)}">
       <span class="mv-label">${ch.logo ? `<img src="${esc(ch.logo)}" alt="" onerror="this.remove()" />` : ''}<span class="mv-name">${esc(ch.name)}</span></span>
-      <span class="mv-audio" aria-hidden="true"></span>
     </button>
+    <div class="mv-sound">
+      <input class="mv-vol" type="range" min="0" max="100" step="1" tabindex="-1"
+             value="${Math.round(mv.volume * 100)}" aria-label="Volume for ${esc(ch.name)}">
+      <button class="mv-audio" type="button" tabindex="-1" aria-label="Sound for ${esc(ch.name)}"></button>
+    </div>
     <button class="mv-close" type="button" tabindex="-1" title="Remove from multiview" aria-label="Remove ${esc(ch.name)}">✕</button>`;
 
   const t = {
@@ -2295,6 +2327,21 @@ function createTile(ch) {
     e.stopPropagation();
     removeTile(mv.tiles.indexOf(t));
   });
+
+  // The speaker and the slider sit on top of the picture, which is itself the
+  // button that moves the sound - so neither may let a click fall through.
+  el.querySelector('.mv-audio').addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleTileSound(mv.tiles.indexOf(t));
+  });
+  const vol = el.querySelector('.mv-vol');
+  vol.addEventListener('input', (e) => {
+    e.stopPropagation();
+    setMvVolume(Number(e.target.value));
+  });
+  for (const ev of ['click', 'dblclick', 'pointerdown']) {
+    vol.addEventListener(ev, (e) => e.stopPropagation());
+  }
   return t;
 }
 
@@ -2375,14 +2422,61 @@ function removeTile(i) {
   }
 }
 
+function writePref(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* private window, or storage turned off */
+  }
+}
+
+/** Only the chosen tile is audible, and only when multiview is not muted. */
+function applyTileSound() {
+  mv.tiles.forEach((t, j) => {
+    const audible = j === mv.selected && !mv.muted;
+    t.video.muted = !audible;
+    t.video.volume = mv.volume;
+    t.el.classList.toggle('sounding', audible);
+    const slider = t.el.querySelector('.mv-vol');
+    if (slider && document.activeElement !== slider) slider.value = String(Math.round(mv.volume * 100));
+    const btn = t.el.querySelector('.mv-audio');
+    if (btn) btn.setAttribute('aria-label', audible ? `Mute ${t.name}` : `Play the sound from ${t.name}`);
+  });
+}
+
+/** The speaker on a tile: silence the one that is playing, or take the sound from another. */
+function toggleTileSound(i) {
+  const t = mv.tiles[i];
+  if (!t) return;
+  if (i === mv.selected) {
+    mv.muted = !mv.muted;
+    writePref(MV_MUTED_KEY, mv.muted ? '1' : '0');
+    applyTileSound();
+    toast(mv.muted ? 'Multiview muted' : `Sound from ${t.name}`);
+    return;
+  }
+  mv.muted = false;
+  writePref(MV_MUTED_KEY, '0');
+  selectTile(i);
+}
+
+function setMvVolume(percent) {
+  mv.volume = Math.min(1, Math.max(0, (Number(percent) || 0) / 100));
+  writePref(MV_VOLUME_KEY, String(mv.volume));
+  // Dragging the slider up again is an obvious way to ask for sound back.
+  if (mv.muted && mv.volume > 0) {
+    mv.muted = false;
+    writePref(MV_MUTED_KEY, '0');
+  }
+  applyTileSound();
+}
+
 function selectTile(i) {
   const t = mv.tiles[i];
   if (!t) return;
   mv.selected = i;
-  mv.tiles.forEach((x, j) => {
-    x.el.classList.toggle('selected', j === i);
-    x.video.muted = j !== i;
-  });
+  mv.tiles.forEach((x, j) => x.el.classList.toggle('selected', j === i));
+  applyTileSound();
   showMeta({ title: t.name, logo: t.logo, sub: `Multiview · ${mvCountNote()}` });
   setFavButton(t.fav);
   syncPlayPauseLabel();

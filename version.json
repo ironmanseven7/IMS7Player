@@ -1,6 +1,6 @@
 {
-  "version": "1.12.0",
-  "apkVersionCode": 20,
+  "version": "1.13.0",
+  "apkVersionCode": 21,
   "minApkForWeb": 13,
-  "notes": "Films and episodes with Dolby or DTS sound can now be rescued: press \"Fix the sound\" and the player re-encodes the audio as it plays, leaving the picture untouched. Needs ffmpeg on the PC running the player."
+  "notes": "Multiview has its own sound controls now: a speaker on every tile to move the sound or mute it, and a volume slider on the tile that is playing. They stay on screen in full screen, where the rest of the page is hidden."
 }
